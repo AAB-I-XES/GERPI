@@ -80,6 +80,36 @@ pub fn parse_svg_rects(source: &str) -> Vec<SvgRect> {
     rects
 }
 
+pub fn decode_svg_rects(source: &str) -> Result<RgbaImage, String> {
+    let rects = parse_svg_rects(source);
+    if rects.is_empty() {
+        return Err("SVG rendering currently supports documents containing rect elements.".into());
+    }
+    let width = rects
+        .iter()
+        .map(|rect| rect.x.saturating_add(rect.width))
+        .max()
+        .unwrap_or(0);
+    let height = rects
+        .iter()
+        .map(|rect| rect.y.saturating_add(rect.height))
+        .max()
+        .unwrap_or(0);
+    if width <= 0 || height <= 0 || width > 4096 || height > 4096 {
+        return Err("SVG rectangle dimensions are outside the supported range.".into());
+    }
+    let mut image = RgbaImage::solid(width as u32, height as u32, [0, 0, 0, 0])?;
+    for rect in rects {
+        for y in rect.y.max(0)..rect.y.saturating_add(rect.height).min(height) {
+            for x in rect.x.max(0)..rect.x.saturating_add(rect.width).min(width) {
+                let offset = ((y as u32 * image.width + x as u32) * 4) as usize;
+                image.pixels[offset..offset + 4].copy_from_slice(&rect.color);
+            }
+        }
+    }
+    Ok(image)
+}
+
 fn numeric_attribute(tag: &str, name: &str) -> Option<i32> {
     attribute(tag, name)?.trim_end_matches("px").parse().ok()
 }
@@ -115,7 +145,7 @@ fn parse_svg_color(value: &str) -> [u8; 4] {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_svg_rects;
+    use super::{decode_svg_rects, parse_svg_rects};
 
     #[test]
     fn parses_svg_rectangles() {
@@ -123,5 +153,15 @@ mod tests {
             parse_svg_rects(r#"<svg><rect x="2" y="3" width="10" height="5" fill="red"/></svg>"#);
         assert_eq!(rects[0].width, 10);
         assert_eq!(rects[0].color, [220, 40, 40, 255]);
+    }
+
+    #[test]
+    fn decodes_the_supported_svg_rectangle_subset_to_pixels() {
+        let image =
+            decode_svg_rects(r#"<svg><rect x="0" y="0" width="1" height="1" fill="blue"/></svg>"#)
+                .unwrap();
+        assert_eq!(image.width, 1);
+        assert_eq!(image.height, 1);
+        assert_eq!(image.pixels, [40, 90, 210, 255]);
     }
 }

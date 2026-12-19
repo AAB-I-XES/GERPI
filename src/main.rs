@@ -47,6 +47,7 @@ impl App {
         // This avoids Rust's E0502 borrow-checker error.
         let width = pixels.texture().width();
         let height = pixels.texture().height();
+        self.browser.set_viewport(width, height);
 
         // Now safely borrow the framebuffer mutably.
         let frame = pixels.frame_mut();
@@ -205,12 +206,15 @@ impl ApplicationHandler for App {
     }
 
     fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
-        if self.browser.poll_navigation() {
+        let changed = self.browser.poll_navigation()
+            | self.browser.poll_image_loads()
+            | self.browser.poll_font_loads()
+            | self.browser.poll_media();
+        if changed {
             if let Some(window) = self.window {
                 window.request_redraw();
             }
         }
-        self.browser.poll_media();
     }
 }
 

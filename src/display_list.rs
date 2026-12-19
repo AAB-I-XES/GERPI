@@ -1,4 +1,4 @@
-use crate::graphics::{draw_rect, draw_text_with_font};
+use crate::graphics::{draw_rect, draw_text_with_family};
 use crate::image::RgbaImage;
 
 #[derive(Debug, Clone)]
@@ -16,6 +16,7 @@ pub enum DisplayCommand {
         text: String,
         size: i32,
         color: [u8; 4],
+        font_family: Option<String>,
     },
     Image {
         x: i32,
@@ -61,7 +62,18 @@ impl DisplayList {
                     text,
                     size,
                     color,
-                } => draw_text_with_font(frame, width, height, *x, *y, text, *size, *color),
+                    font_family,
+                } => draw_text_with_family(
+                    frame,
+                    width,
+                    height,
+                    *x,
+                    *y,
+                    text,
+                    *size,
+                    *color,
+                    font_family.as_deref(),
+                ),
                 DisplayCommand::Image {
                     x,
                     y,
@@ -109,7 +121,17 @@ fn draw_image(
             let sy = (dy as u32 * image.height / height as u32).min(image.height - 1);
             let source = ((sy * image.width + sx) * 4) as usize;
             let target = ((py * target_width + px) * 4) as usize;
-            frame[target..target + 4].copy_from_slice(&image.pixels[source..source + 4]);
+            if source + 3 >= image.pixels.len() || target + 3 >= frame.len() {
+                continue;
+            }
+            let alpha = u16::from(image.pixels[source + 3]);
+            for channel in 0..3 {
+                let foreground = u16::from(image.pixels[source + channel]);
+                let background = u16::from(frame[target + channel]);
+                frame[target + channel] =
+                    ((foreground * alpha + background * (255 - alpha)) / 255) as u8;
+            }
+            frame[target + 3] = 255;
         }
     }
 }

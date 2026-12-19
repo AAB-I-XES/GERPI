@@ -56,3 +56,29 @@ pub fn draw_text_with_font(
         eprintln!("Text rendering error: {error}");
     }
 }
+
+pub fn draw_text_with_family(
+    frame: &mut [u8],
+    width: i32,
+    height: i32,
+    x: i32,
+    y: i32,
+    text: &str,
+    size: i32,
+    color: [u8; 4],
+    family: Option<&str>,
+) {
+    if let Err(error) = crate::text::draw_text_with_family(
+        frame,
+        width,
+        height,
+        x,
+        y + size,
+        text,
+        size as f32,
+        color,
+        family,
+    ) {
+        eprintln!("Text rendering error: {error}");
+    }
+}

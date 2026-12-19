@@ -1,0 +1,40 @@
+@font-face {
+  font-family: "FixtureFont";
+  src: url("../../assets/fonts/SIXTY.TTF") format("truetype");
+}
+
+.external-style {
+  color: #285ad2;
+  font-size: 17px;
+}
+
+.flex {
+  display: flex;
+  gap: 8px;
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+.tile {
+  background-color: #eeeeee;
+  width: 100px;
+  height: 32px;
+}
+
+.custom-font {
+  font-family: "FixtureFont", sans-serif;
+}
+
+.background-image {
+  background-image: url("sample.svg");
+  background-color: #eeeeee;
+  height: 48px;
+}
+
+@media (max-width: 700px) {
+  .responsive { color: red; }
+}

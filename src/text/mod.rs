@@ -3,29 +3,47 @@ mod glyph;
 mod rasterizer;
 mod shaping;
 
-pub use font::{FontFace, FontManager};
-pub use rasterizer::Rasterizer;
+pub use font::FontManager;
 pub use shaping::shape_text;
 
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
-static RASTERIZER: OnceLock<Result<Rasterizer, String>> = OnceLock::new();
-
-pub fn embedded_rasterizer() -> Result<&'static Rasterizer, String> {
-    match RASTERIZER.get_or_init(Rasterizer::embedded) {
-        Ok(rasterizer) => Ok(rasterizer),
-        Err(error) => Err(error.clone()),
-    }
-}
+static FONT_MANAGER: OnceLock<Result<Mutex<FontManager>, String>> = OnceLock::new();
 
 pub fn measure_text(text: &str, size: f32) -> i32 {
-    let Ok(rasterizer) = embedded_rasterizer() else {
+    measure_text_with_family(text, size, None)
+}
+
+pub fn measure_text_with_family(text: &str, size: f32, family: Option<&str>) -> i32 {
+    let Ok(manager) = font_manager() else {
         return 0;
     };
-    shape_text(rasterizer, text, size)
-        .last()
-        .map(|glyph| glyph.x + glyph.bitmap.metrics.width as i32)
-        .unwrap_or(0)
+    let Ok(manager) = manager.lock() else {
+        return 0;
+    };
+    let Some(face) = manager.select(family) else {
+        return 0;
+    };
+    shape_text(face, text, size)
+        .iter()
+        .map(|glyph| glyph.bitmap.metrics.advance_width.round() as i32)
+        .sum()
+}
+
+pub fn register_font_bytes(family: &str, bytes: &[u8]) -> Result<(), String> {
+    let manager = font_manager()?;
+    let mut manager = manager
+        .lock()
+        .map_err(|_| "Font manager lock was poisoned.".to_string())?;
+    manager.load_bytes(family, bytes)
+}
+
+pub fn register_font_file(family: &str, path: impl AsRef<std::path::Path>) -> Result<(), String> {
+    let manager = font_manager()?;
+    let mut manager = manager
+        .lock()
+        .map_err(|_| "Font manager lock was poisoned.".to_string())?;
+    manager.load_file(family, path)
 }
 
 pub fn draw_text(
@@ -38,8 +56,28 @@ pub fn draw_text(
     size: f32,
     color: [u8; 4],
 ) -> Result<(), String> {
-    let rasterizer = embedded_rasterizer()?;
-    let glyphs = shape_text(rasterizer, text, size);
+    draw_text_with_family(frame, width, height, x, baseline, text, size, color, None)
+}
+
+pub fn draw_text_with_family(
+    frame: &mut [u8],
+    width: i32,
+    height: i32,
+    x: i32,
+    baseline: i32,
+    text: &str,
+    size: f32,
+    color: [u8; 4],
+    family: Option<&str>,
+) -> Result<(), String> {
+    let manager = font_manager()?;
+    let manager = manager
+        .lock()
+        .map_err(|_| "Font manager lock was poisoned.".to_string())?;
+    let face = manager
+        .select(family)
+        .ok_or_else(|| "No registered fallback font is available.".to_string())?;
+    let glyphs = shape_text(face, text, size);
 
     for glyph in glyphs {
         let top = baseline - glyph.bitmap.metrics.height as i32 - glyph.bitmap.metrics.ymin;
@@ -75,13 +113,20 @@ pub fn draw_text(
     Ok(())
 }
 
+fn font_manager() -> Result<&'static Mutex<FontManager>, String> {
+    match FONT_MANAGER.get_or_init(|| FontManager::with_embedded_fallback().map(Mutex::new)) {
+        Ok(manager) => Ok(manager),
+        Err(error) => Err(error.clone()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{embedded_rasterizer, measure_text, FontManager};
+    use super::{measure_text, measure_text_with_family, FontManager};
 
     #[test]
     fn embedded_font_loads_and_measures_text() {
-        assert!(embedded_rasterizer().is_ok());
+        assert!(FontManager::with_embedded_fallback().is_ok());
         assert!(measure_text("Rust", 16.0) > 0);
     }
 
@@ -91,5 +136,27 @@ mod tests {
         let mut manager = FontManager::default();
         manager.load_bytes("Demo", bytes).unwrap();
         assert!(manager.get("demo").is_some());
+    }
+
+    #[test]
+    fn selects_registered_families_and_falls_back() {
+        let bytes = include_bytes!("../../assets/fonts/SIXTY.TTF");
+        let mut manager = FontManager::with_embedded_fallback().unwrap();
+        manager.load_bytes("Demo", bytes).unwrap();
+        assert!(manager.select(Some("\"Missing\", Demo")).is_some());
+        super::register_font_bytes("Test Demo", bytes).unwrap();
+        assert!(measure_text_with_family("Rust", 16.0, Some("\"Test Demo\"")) > 0);
+        assert!(measure_text_with_family("Rust", 16.0, Some("Missing")) > 0);
+        assert!(measure_text("Rust", 16.0) > 0);
+    }
+
+    #[test]
+    fn loads_font_files_into_the_shared_manager() {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("assets")
+            .join("fonts")
+            .join("SIXTY.TTF");
+        super::register_font_file("Test File", path).unwrap();
+        assert!(measure_text_with_family("Browser", 14.0, Some("Test File")) > 0);
     }
 }

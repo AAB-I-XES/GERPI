@@ -7,9 +7,11 @@ pub struct Rasterizer {
 
 impl Rasterizer {
     pub fn embedded() -> Result<Self, String> {
-        Ok(Self {
-            face: FontFace::embedded()?,
-        })
+        Ok(Self::from_face(FontFace::embedded()?))
+    }
+
+    pub(crate) fn from_face(face: FontFace) -> Self {
+        Self { face }
     }
 
     pub fn glyph(&self, character: char, size: f32) -> GlyphBitmap {

@@ -1,9 +1,13 @@
 use crate::{
     graphics::{draw_rect, draw_text},
     html::DomNode,
-    layout::{layout_document, LayoutBox},
+    image::RgbaImage,
+    layout::{layout_document, layout_document_with_images, LayoutBox},
 };
-use std::sync::mpsc::{self, Receiver};
+use std::{
+    collections::HashMap,
+    sync::mpsc::{self, Receiver},
+};
 use winit::{
     event::{ElementState, KeyEvent, MouseButton},
     keyboard::{Key, NamedKey},
@@ -15,9 +19,14 @@ pub struct Browser {
     cursor: usize,
     mouse_x: f32,
     mouse_y: f32,
+    viewport_width: u32,
+    viewport_height: u32,
     dom: DomNode,
     layout: LayoutBox,
     navigation: Option<Receiver<Result<(String, String), String>>>,
+    image_loads: Option<Receiver<(String, Result<RgbaImage, String>)>>,
+    font_loads: Option<Receiver<(String, Result<Vec<u8>, String>)>>,
+    images: HashMap<String, RgbaImage>,
     status: String,
     stylesheet: crate::css::Stylesheet,
     audio: Option<crate::media::AudioEngine>,
@@ -43,6 +52,7 @@ impl Browser {
 
         let stylesheet = crate::css::Stylesheet::from_html(html);
         let dom = crate::html::parse(html);
+        let images = HashMap::new();
         let layout = layout_document(&dom, 40.0, 100.0, 1020.0, &stylesheet);
 
         Self {
@@ -51,9 +61,14 @@ impl Browser {
             cursor: 0,
             mouse_x: 0.0,
             mouse_y: 0.0,
+            viewport_width: 1100,
+            viewport_height: 720,
             dom,
             layout,
             navigation: None,
+            image_loads: None,
+            font_loads: None,
+            images,
             status: String::new(),
             stylesheet,
             audio: crate::media::AudioEngine::new().ok(),
@@ -70,6 +85,12 @@ impl Browser {
         }
 
         if !self.editing_address {
+            if event.logical_key == Key::Named(NamedKey::Space) {
+                if let Some(audio) = self.audio.as_mut() {
+                    audio.toggle_pause();
+                    self.status = format!("Audio: {:?}", audio.state);
+                }
+            }
             if event.logical_key == Key::Named(NamedKey::Escape) {
                 return;
             }
@@ -135,6 +156,11 @@ impl Browser {
 
     fn start_navigation(&mut self) {
         let input = self.address.trim().to_string();
+        self.images.clear();
+        self.image_loads = None;
+        self.font_loads = None;
+        self.video = None;
+        self.video_compositor.clear();
         let (sender, receiver) = mpsc::channel();
         self.navigation = Some(receiver);
         self.status = format!("Loading {input}...");
@@ -164,7 +190,9 @@ impl Browser {
                 let body = crate::javascript::execute(&body);
                 self.stylesheet = crate::css::Stylesheet::from_html(&body);
                 self.dom = crate::html::parse(&body);
-                self.layout = layout_document(&self.dom, 40.0, 100.0, 1020.0, &self.stylesheet);
+                self.start_image_loads();
+                self.start_font_loads(&body);
+                self.relayout();
                 if !has_visible_content(&self.dom) {
                     let message = if is_youtube_url(&self.address) {
                         "YouTube requires JavaScript, DOM APIs, video codecs, and encrypted media support. This from-scratch engine does not implement those APIs yet."
@@ -176,26 +204,31 @@ impl Browser {
                     );
                     self.stylesheet = crate::css::Stylesheet::default();
                     self.dom = crate::html::parse(&fallback);
-                    self.layout = layout_document(&self.dom, 40.0, 100.0, 1020.0, &self.stylesheet);
+                    self.image_loads = None;
+                    self.font_loads = None;
+                    self.images.clear();
+                    self.relayout();
                 }
                 let mut sources = Vec::new();
                 crate::media::find_audio_sources(&self.dom, &mut sources);
                 if let (Some(audio), Some(source)) = (self.audio.as_mut(), sources.first()) {
-                    if source.starts_with("http://") || source.starts_with("https://") {
-                        audio.load_and_play(source);
+                    match crate::network::resolve_resource_url(&self.address, source) {
+                        Ok(url) => audio.load_and_play(&url),
+                        Err(error) => self.status = error,
                     }
                 }
                 let mut video_sources = Vec::new();
                 crate::media::find_video_sources(&self.dom, &mut video_sources);
                 if let Some(source) = video_sources.first() {
-                    if source.starts_with("http://") || source.starts_with("https://") {
-                        match crate::video::FfmpegBackend::start(source, 640, 360, 30) {
+                    match crate::network::resolve_resource_url(&self.address, source) {
+                        Ok(url) => match crate::video::FfmpegBackend::start(&url, 640, 360, 30) {
                             Ok(video) => {
                                 self.video = Some(video);
                                 self.status = "Loading video through FFmpeg...".into();
                             }
                             Err(error) => self.status = error,
-                        }
+                        },
+                        Err(error) => self.status = error,
                     }
                 }
                 if self.video.is_none() {
@@ -209,16 +242,22 @@ impl Browser {
                     format!("<html><body><h1>Navigation error</h1><p>{error}</p></body></html>");
                 self.stylesheet = crate::css::Stylesheet::default();
                 self.dom = crate::html::parse(&error_page);
-                self.layout = layout_document(&self.dom, 40.0, 100.0, 1020.0, &self.stylesheet);
+                self.image_loads = None;
+                self.font_loads = None;
+                self.images.clear();
+                self.relayout();
             }
         }
 
         true
     }
 
-    pub fn poll_media(&mut self) {
+    pub fn poll_media(&mut self) -> bool {
+        let mut changed = false;
         if let Some(audio) = self.audio.as_mut() {
+            let previous_state = audio.state.clone();
             audio.poll();
+            changed |= previous_state != audio.state;
         }
 
         if let Some(video) = self.video.as_ref() {
@@ -226,11 +265,175 @@ impl Browser {
                 Ok(received) if received > 0 => {
                     if let Some(frame) = self.video_queue.latest() {
                         self.video_compositor.submit(frame);
+                        changed = true;
                     }
                 }
                 Ok(_) => {}
-                Err(error) => self.status = error,
+                Err(error) => {
+                    self.status = error;
+                    changed = true;
+                }
             }
+        }
+        changed
+    }
+
+    pub fn poll_image_loads(&mut self) -> bool {
+        let Some(receiver) = self.image_loads.as_ref() else {
+            return false;
+        };
+        let mut results = Vec::new();
+        let mut disconnected = false;
+        loop {
+            match receiver.try_recv() {
+                Ok(result) => results.push(result),
+                Err(mpsc::TryRecvError::Empty) => break,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    disconnected = true;
+                    break;
+                }
+            }
+        }
+        if disconnected {
+            self.image_loads = None;
+        }
+
+        let mut changed = false;
+        for (source, result) in results {
+            match result {
+                Ok(image) => {
+                    self.images.insert(source, image);
+                    changed = true;
+                }
+                Err(error) => {
+                    eprintln!("{error}");
+                    self.status = error;
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            self.relayout();
+        }
+        changed
+    }
+
+    pub fn poll_font_loads(&mut self) -> bool {
+        let Some(receiver) = self.font_loads.as_ref() else {
+            return false;
+        };
+        let mut results = Vec::new();
+        let mut disconnected = false;
+        loop {
+            match receiver.try_recv() {
+                Ok(result) => results.push(result),
+                Err(mpsc::TryRecvError::Empty) => break,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    disconnected = true;
+                    break;
+                }
+            }
+        }
+        if disconnected {
+            self.font_loads = None;
+        }
+
+        let mut changed = false;
+        for (family, result) in results {
+            match result.and_then(|bytes| crate::text::register_font_bytes(&family, &bytes)) {
+                Ok(()) => changed = true,
+                Err(error) => {
+                    eprintln!("{error}");
+                    self.status = error;
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            self.relayout();
+        }
+        changed
+    }
+
+    pub fn set_viewport(&mut self, width: u32, height: u32) {
+        if (self.viewport_width, self.viewport_height) == (width, height) {
+            return;
+        }
+        self.viewport_width = width;
+        self.viewport_height = height;
+        self.relayout();
+    }
+
+    fn relayout(&mut self) {
+        let content_width = self.viewport_width.saturating_sub(80).max(80);
+        self.layout = layout_document_with_images(
+            &self.dom,
+            40.0,
+            100.0,
+            content_width as f32,
+            &self.stylesheet,
+            &self.images,
+        );
+    }
+
+    fn start_image_loads(&mut self) {
+        let mut sources = Vec::new();
+        collect_image_sources(&self.dom, &mut sources);
+        sources.sort();
+        sources.dedup();
+        if sources.is_empty() {
+            self.image_loads = None;
+            return;
+        }
+
+        let base_url = self.address.clone();
+        let (sender, receiver) = mpsc::channel();
+        self.image_loads = Some(receiver);
+        if let Err(error) = std::thread::Builder::new()
+            .name("karpe-image-loader".into())
+            .spawn(move || {
+                for source in sources {
+                    let result = crate::network::fetch_image(&base_url, &source);
+                    if sender.send((source, result)).is_err() {
+                        break;
+                    }
+                }
+            })
+        {
+            self.image_loads = None;
+            self.status = format!("Could not start image loader: {error}");
+        }
+    }
+
+    fn start_font_loads(&mut self, document: &str) {
+        let mut sources = crate::css::Stylesheet::font_sources(document);
+        sources.sort_by(|left, right| {
+            left.family
+                .cmp(&right.family)
+                .then_with(|| left.source.cmp(&right.source))
+        });
+        sources.dedup_by(|left, right| left.family == right.family && left.source == right.source);
+        if sources.is_empty() {
+            self.font_loads = None;
+            return;
+        }
+
+        let base_url = self.address.clone();
+        let (sender, receiver) = mpsc::channel();
+        self.font_loads = Some(receiver);
+        if let Err(error) = std::thread::Builder::new()
+            .name("karpe-font-loader".into())
+            .spawn(move || {
+                for source in sources {
+                    let result = crate::network::fetch_font(&base_url, &source.source);
+                    if sender.send((source.family, result)).is_err() {
+                        break;
+                    }
+                }
+            })
+        {
+            self.font_loads = None;
+            self.status = format!("Could not start font loader: {error}");
         }
     }
 
@@ -299,23 +502,38 @@ impl Browser {
 
         // Page
         draw_rect(frame, w, h, 20, 90, w - 40, h - 110, [255, 255, 255, 255]);
-        if let Err(error) = self
-            .video_compositor
-            .composite_into_frame(frame, width, height, 40, 100)
-        {
-            eprintln!("Video compositing error: {error}");
+        if self.video_compositor.current().is_some() {
+            if let Err(error) = self
+                .video_compositor
+                .composite_into_frame(frame, width, height, 40, 100)
+            {
+                eprintln!("Video compositing error: {error}");
+            }
         }
         if !self.status.is_empty() {
             draw_text(frame, w, h, 40, 84, &self.status, 12, [90, 95, 105, 255]);
         }
-        let mut display_list = crate::display_list::DisplayList::default();
-        self.layout.display_list(&mut display_list);
-        display_list.paint(frame, w, h);
+        self.layout.paint(frame, w, h);
+    }
+}
+
+fn collect_image_sources(node: &DomNode, sources: &mut Vec<String>) {
+    if node.tag == "img" {
+        if let Some(source) = node.attributes.get("src") {
+            if !source.trim().is_empty() {
+                sources.push(source.clone());
+            }
+        }
+    }
+    for child in &node.children {
+        collect_image_sources(child, sources);
     }
 }
 
 fn has_visible_content(node: &DomNode) -> bool {
-    if node.tag == "#text" && !node.text.trim().is_empty() {
+    if node.tag == "#text" && !node.text.trim().is_empty()
+        || matches!(node.tag.as_str(), "img" | "audio" | "video")
+    {
         return true;
     }
     node.children.iter().any(has_visible_content)

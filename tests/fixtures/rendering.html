@@ -1,0 +1,37 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <link rel="stylesheet" href="rendering.css">
+  <style>
+    .internal-style { color: blue; }
+    #inline-style { background-color: #eeeeee; }
+  </style>
+</head>
+<body>
+  <h1>Rendering pipeline fixture</h1>
+  <p>Plain HTML and text wrapping sample for the current renderer.</p>
+  <p class="external-style">This paragraph uses the external stylesheet.</p>
+  <p class="internal-style" style="font-size: 18px">This paragraph uses internal and inline CSS.</p>
+  <p id="inline-style">This paragraph has an inline selector and background.</p>
+
+  <h2>Flex and grid approximations</h2>
+  <div class="flex">
+    <div class="tile">Flex A</div>
+    <div class="tile">Flex B</div>
+    <div class="tile">Flex C</div>
+  </div>
+  <div class="grid">
+    <div class="tile">Grid A</div>
+    <div class="tile">Grid B</div>
+    <div class="tile">Grid C</div>
+    <div class="tile">Grid D</div>
+  </div>
+
+  <h2>Images and font</h2>
+  <img src="sample.svg" width="80" height="48" alt="SVG rectangle sample">
+  <p class="custom-font">A downloadable font-family sample.</p>
+  <div class="background-image">CSS background image support is not implemented yet.</div>
+  <p class="responsive">Resize the window to check viewport recalculation.</p>
+</body>
+</html>

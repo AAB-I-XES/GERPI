@@ -30,14 +30,23 @@ impl FontFace {
 
 #[derive(Debug, Default)]
 pub struct FontManager {
-    faces: HashMap<String, FontFace>,
+    faces: HashMap<String, super::rasterizer::Rasterizer>,
 }
 
 impl FontManager {
+    pub fn with_embedded_fallback() -> Result<Self, String> {
+        let mut manager = Self::default();
+        manager.faces.insert(
+            "sans-serif".into(),
+            super::rasterizer::Rasterizer::embedded()?,
+        );
+        Ok(manager)
+    }
+
     pub fn load_bytes(&mut self, family: impl Into<String>, bytes: &[u8]) -> Result<(), String> {
         self.faces.insert(
             family.into().to_ascii_lowercase(),
-            FontFace::from_bytes(bytes)?,
+            super::rasterizer::Rasterizer::from_face(FontFace::from_bytes(bytes)?),
         );
         Ok(())
     }
@@ -49,12 +58,26 @@ impl FontManager {
     ) -> Result<(), String> {
         self.faces.insert(
             family.into().to_ascii_lowercase(),
-            FontFace::from_file(path)?,
+            super::rasterizer::Rasterizer::from_face(FontFace::from_file(path)?),
         );
         Ok(())
     }
 
-    pub fn get(&self, family: &str) -> Option<&FontFace> {
+    pub fn get(&self, family: &str) -> Option<&super::rasterizer::Rasterizer> {
         self.faces.get(&family.to_ascii_lowercase())
+    }
+
+    pub fn select(&self, family_list: Option<&str>) -> Option<&super::rasterizer::Rasterizer> {
+        if let Some(family_list) = family_list {
+            for family in family_list.split(',') {
+                let family = family
+                    .trim()
+                    .trim_matches(|character| character == '\'' || character == '"');
+                if let Some(face) = self.get(family) {
+                    return Some(face);
+                }
+            }
+        }
+        self.get("sans-serif")
     }
 }
